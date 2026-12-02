@@ -29,16 +29,13 @@ def _signed_amount(t: PassiveLedgerTxn) -> float:
     return t.amount_native if t.type == "DEPOSIT" else -t.amount_native
 
 
-def compute_net_balance(transactions: list[PassiveLedgerTxn]) -> float:
-    """Order-independent and currency-blind: the caller passes one
-    currency's transactions. Used for display (rollup/detail cost basis),
-    where only the final total matters.
-    """
+def _sum_single_currency(transactions: list[PassiveLedgerTxn]) -> float:
+    """Order-independent and currency-blind: only valid for one currency's transactions."""
     return sum(_signed_amount(t) for t in transactions)
 
 
 def compute_net_balance_by_currency(transactions: list[PassiveLedgerTxn]) -> dict[str, float]:
-    return {currency: compute_net_balance(txns) for currency, txns in _group_by_currency(transactions).items()}
+    return {currency: _sum_single_currency(txns) for currency, txns in _group_by_currency(transactions).items()}
 
 
 def validate_cash_ledger_integrity(transactions: list[PassiveLedgerTxn]) -> dict:

@@ -2,7 +2,6 @@ from datetime import datetime, timezone
 
 from app.services.ledger import (
     PassiveLedgerTxn,
-    compute_net_balance,
     compute_net_balance_by_currency,
     validate_cash_ledger_integrity,
 )
@@ -18,21 +17,25 @@ def txn(date_str: str, type_: str, amount_native: float, id: int | None = None, 
     )
 
 
-class TestComputeNetBalance:
+def chf_balance(transactions: list[PassiveLedgerTxn]) -> float:
+    return compute_net_balance_by_currency(transactions)["CHF"]
+
+
+class TestSingleCurrencyNetBalance:
     def test_empty_returns_zero(self) -> None:
-        assert compute_net_balance([]) == 0
+        assert compute_net_balance_by_currency([]).get("CHF", 0) == 0
 
     def test_single_deposit(self) -> None:
-        assert compute_net_balance([txn("2024-01-01", "DEPOSIT", 1000)]) == 1000
+        assert chf_balance([txn("2024-01-01", "DEPOSIT", 1000)]) == 1000
 
     def test_deposit_and_withdrawal_nets_the_difference(self) -> None:
-        result = compute_net_balance([txn("2024-01-01", "DEPOSIT", 1000), txn("2024-02-01", "WITHDRAWAL", 300)])
+        result = chf_balance([txn("2024-01-01", "DEPOSIT", 1000), txn("2024-02-01", "WITHDRAWAL", 300)])
         assert result == 700
 
     def test_order_independent(self) -> None:
         a = [txn("2024-01-01", "DEPOSIT", 500), txn("2024-02-01", "WITHDRAWAL", 100), txn("2024-03-01", "DEPOSIT", 200)]
         b = [a[2], a[0], a[1]]
-        assert compute_net_balance(a) == compute_net_balance(b) == 600
+        assert chf_balance(a) == chf_balance(b) == 600
 
 
 class TestComputeNetBalanceByCurrency:

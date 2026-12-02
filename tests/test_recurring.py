@@ -95,6 +95,14 @@ class TestMaterializeDueRecurringDeposits:
         db_session.flush()
         return investment
 
+    def _transactions_by_date(self, db_session: Session, investment: PassiveInvestment) -> list[PassiveTransaction]:
+        return (
+            db_session.query(PassiveTransaction)
+            .filter(PassiveTransaction.passive_investment_id == investment.id)
+            .order_by(PassiveTransaction.date)
+            .all()
+        )
+
     def test_creates_deposit_rows_and_advances_last_generated_date(self, db_session: Session) -> None:
         investment = self._make_investment(db_session)
         rule = PassiveRecurringDeposit(
@@ -109,12 +117,7 @@ class TestMaterializeDueRecurringDeposits:
 
         materialize_due_recurring_deposits(db_session, passive_investment_id=investment.id, until=d("2024-03-01"))
 
-        txns = (
-            db_session.query(PassiveTransaction)
-            .filter(PassiveTransaction.passive_investment_id == investment.id)
-            .order_by(PassiveTransaction.date)
-            .all()
-        )
+        txns = self._transactions_by_date(db_session, investment)
         assert [iso(t.date) for t in txns] == ["2024-01-01", "2024-02-01", "2024-03-01"]
         assert all(t.type == "DEPOSIT" and t.amount_native == 100 and t.notes == "Recurring deposit" for t in txns)
 

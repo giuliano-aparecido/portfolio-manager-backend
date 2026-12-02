@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.models import PassiveInvestment, PassiveInvestmentCurrencyGainLoss, PassiveTransaction, User
+from app.models import PassiveInvestment, PassiveTransaction, User
+from tests.passive_helpers import add_gain_loss
 
 
 def make_investment(db_session: Session, user: User, **overrides) -> PassiveInvestment:
@@ -69,12 +70,6 @@ def put_gain_loss(authed_client: TestClient, inv: PassiveInvestment, gain_loss_b
     if gain_loss_by_currency is not None:
         body["gainLossByCurrency"] = gain_loss_by_currency
     return authed_client.put(f"/passive-investments/{inv.id}", json=body)
-
-
-def add_gain_loss(db_session: Session, inv: PassiveInvestment, currency: str, pct: float | None) -> None:
-    db_session.add(PassiveInvestmentCurrencyGainLoss(passive_investment_id=inv.id, currency=currency, gain_loss_pct=pct))
-    db_session.flush()
-    db_session.refresh(inv)
 
 
 class TestUpdate:

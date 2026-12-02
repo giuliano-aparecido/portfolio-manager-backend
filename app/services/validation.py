@@ -12,10 +12,14 @@ RECURRING_FREQUENCIES = ["WEEKLY", "MONTHLY", "YEARLY"]
 MIN_GAIN_LOSS_PCT = -100  # a fund can't lose more than 100% of contributed capital
 
 
-def parse_currency_or_default(raw: str | None, default: str = DEFAULT_PASSIVE_CURRENCY) -> str:
-    currency = (raw or "").strip().upper() or default
+def require_valid_currency(currency: str, label: str = "currency") -> None:
     if not is_valid_currency(currency):
-        raise AppError(400, f"currency must be one of: {', '.join(CURRENCIES)}")
+        raise AppError(400, f"{label} must be one of: {', '.join(CURRENCIES)}")
+
+
+def parse_currency_or_default(raw: str | None, default_currency: str = DEFAULT_PASSIVE_CURRENCY) -> str:
+    currency = (raw or "").strip().upper() or default_currency
+    require_valid_currency(currency)
     return currency
 
 

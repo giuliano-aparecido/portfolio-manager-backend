@@ -38,35 +38,57 @@ class OwnerData:
         self.passive_txn_id = passive_txn_id
 
 
-@pytest.fixture
-def owner_data(db_session: Session) -> OwnerData:
+JAN_1_2024 = datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+
+def _seed_owner(db_session: Session) -> User:
     owner = User(email="isolation-owner@example.com", name="Owner")
     db_session.add(owner)
     db_session.flush()
+    return owner
 
+
+def _seed_ticker_with_buy(db_session: Session, owner: User) -> PortfolioTransaction:
     db_session.add(TickerMetadata(user_id=owner.id, ticker="AAPL", market="NASDAQ", category="Stock", native_currency="USD"))
     txn = PortfolioTransaction(
-        user_id=owner.id, ticker="AAPL", date=datetime(2024, 1, 1, tzinfo=timezone.utc), type="BUY",
+        user_id=owner.id, ticker="AAPL", date=JAN_1_2024, type="BUY",
         native_currency="USD", quantity=10, price_per_share=100, fx_rate_to_chf=0.9,
     )
     db_session.add(txn)
+    return txn
 
+
+def _seed_investment(db_session: Session, owner: User) -> PassiveInvestment:
     investment = PassiveInvestment(user_id=owner.id, name="Owner Fund", type="CASH", currency="USD")
     db_session.add(investment)
     db_session.flush()
+    return investment
 
+
+def _seed_passive_deposit(db_session: Session, investment: PassiveInvestment) -> PassiveTransaction:
     passive_txn = PassiveTransaction(
-        currency="USD",
-        passive_investment_id=investment.id, type="DEPOSIT", date=datetime(2024, 1, 1, tzinfo=timezone.utc), amount_native=1000
+        currency="USD", passive_investment_id=investment.id, type="DEPOSIT", date=JAN_1_2024, amount_native=1000
     )
     db_session.add(passive_txn)
+    return passive_txn
+
+
+def _seed_recurring_deposit(db_session: Session, investment: PassiveInvestment) -> None:
     db_session.add(
         PassiveRecurringDeposit(
-            currency="USD",
-            passive_investment_id=investment.id, amount_native=50, start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            currency="USD", passive_investment_id=investment.id, amount_native=50, start_date=JAN_1_2024,
             frequency="MONTHLY", end_date=None, last_generated_date=None,
         )
     )
+
+
+@pytest.fixture
+def owner_data(db_session: Session) -> OwnerData:
+    owner = _seed_owner(db_session)
+    txn = _seed_ticker_with_buy(db_session, owner)
+    investment = _seed_investment(db_session, owner)
+    passive_txn = _seed_passive_deposit(db_session, investment)
+    _seed_recurring_deposit(db_session, investment)
     db_session.flush()
 
     return OwnerData(

@@ -25,50 +25,63 @@ def compute_passive_investment_detail(db: Session, investment_id: int, user_id: 
     # one investment the caller is authorized for.
     materialize_due_recurring_deposits(db, passive_investment_id=investment_id)
 
-    txns = (
-        db.query(PassiveTransaction)
-        .filter(PassiveTransaction.passive_investment_id == investment_id)
-        .order_by(PassiveTransaction.date.asc(), PassiveTransaction.id.asc())
-        .all()
-    )
-    rule = (
-        db.query(PassiveRecurringDeposit)
-        .filter(PassiveRecurringDeposit.passive_investment_id == investment_id)
-        .first()
-    )
+    return _build_detail(db, investment)
 
+
+def _build_detail(db: Session, investment: PassiveInvestment) -> PassiveInvestmentDetail:
+    txns = _load_transactions(db, investment.id)
     balances = [_to_currency_balance_out(b) for b in compute_currency_balances(investment, txns)]
-
     return PassiveInvestmentDetail(
         id=investment.id,
         name=investment.name,
         type=investment.type,
         currency=investment.currency,
-        cost_basis_chf=sum(b.cost_basis_chf for b in balances if b.cost_basis_chf is not None),
-        market_value_chf=sum(b.market_value_chf for b in balances if b.market_value_chf is not None),
-        unrealized_gain_chf=sum(b.unrealized_gain_chf for b in balances if b.unrealized_gain_chf is not None),
+        cost_basis_chf=_sum_chf(balances, "cost_basis_chf"),
+        market_value_chf=_sum_chf(balances, "market_value_chf"),
+        unrealized_gain_chf=_sum_chf(balances, "unrealized_gain_chf"),
         balances=balances,
         notes=investment.notes,
-        transactions=[
-            PassiveTransactionRow(
-                id=t.id, date=t.date, type=t.type, currency=t.currency, amount_native=t.amount_native, notes=t.notes
-            )
-            for t in txns
-        ],
-        recurring_deposit=(
-            PassiveRecurringDepositInfo(
-                id=rule.id,
-                currency=rule.currency,
-                amount_native=rule.amount_native,
-                start_date=rule.start_date,
-                frequency=rule.frequency,
-                end_date=rule.end_date,
-                notes=rule.notes,
-            )
-            if rule
-            else None
-        ),
+        transactions=[_to_transaction_row(t) for t in txns],
+        recurring_deposit=_load_recurring_deposit_info(db, investment.id),
     )
+
+
+def _load_transactions(db: Session, investment_id: int) -> list[PassiveTransaction]:
+    return (
+        db.query(PassiveTransaction)
+        .filter(PassiveTransaction.passive_investment_id == investment_id)
+        .order_by(PassiveTransaction.date.asc(), PassiveTransaction.id.asc())
+        .all()
+    )
+
+
+def _to_transaction_row(t: PassiveTransaction) -> PassiveTransactionRow:
+    return PassiveTransactionRow(
+        id=t.id, date=t.date, type=t.type, currency=t.currency, amount_native=t.amount_native, notes=t.notes
+    )
+
+
+def _load_recurring_deposit_info(db: Session, investment_id: int) -> PassiveRecurringDepositInfo | None:
+    rule = (
+        db.query(PassiveRecurringDeposit)
+        .filter(PassiveRecurringDeposit.passive_investment_id == investment_id)
+        .first()
+    )
+    if rule is None:
+        return None
+    return PassiveRecurringDepositInfo(
+        id=rule.id,
+        currency=rule.currency,
+        amount_native=rule.amount_native,
+        start_date=rule.start_date,
+        frequency=rule.frequency,
+        end_date=rule.end_date,
+        notes=rule.notes,
+    )
+
+
+def _sum_chf(balances: list[PassiveCurrencyBalance], field: str) -> float:
+    return sum(getattr(b, field) for b in balances if getattr(b, field) is not None)
 
 
 def _to_currency_balance_out(balance: CurrencyBalance) -> PassiveCurrencyBalance:

@@ -21,13 +21,23 @@ depends_on: Union[str, Sequence[str], None] = None
 def upgrade() -> None:
     """Upgrade schema."""
     for table in ('passive_transactions', 'passive_recurring_deposits'):
-        op.add_column(table, sa.Column('currency', sa.String(), nullable=True))
-        op.execute(
-            f"UPDATE {table} SET currency = passive_investments.currency "
-            f"FROM passive_investments WHERE {table}.passive_investment_id = passive_investments.id"
-        )
-        op.alter_column(table, 'currency', nullable=False)
+        _add_currency_column_backfilled_from_investment(table)
+    _create_gain_loss_table()
+    _move_gain_loss_into_new_table()
+    op.drop_column('passive_investments', 'gain_loss_updated_at')
+    op.drop_column('passive_investments', 'gain_loss_pct')
 
+
+def _add_currency_column_backfilled_from_investment(table: str) -> None:
+    op.add_column(table, sa.Column('currency', sa.String(), nullable=True))
+    op.execute(
+        f"UPDATE {table} SET currency = passive_investments.currency "
+        f"FROM passive_investments WHERE {table}.passive_investment_id = passive_investments.id"
+    )
+    op.alter_column(table, 'currency', nullable=False)
+
+
+def _create_gain_loss_table() -> None:
     op.create_table('passive_currency_gain_loss',
     sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
     sa.Column('passive_investment_id', sa.Integer(), nullable=False),
@@ -38,13 +48,14 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id', name=op.f('pk_passive_currency_gain_loss')),
     sa.UniqueConstraint('passive_investment_id', 'currency', name=op.f('uq_passive_currency_gain_loss_passive_investment_id'))
     )
+
+
+def _move_gain_loss_into_new_table() -> None:
     op.execute(
         "INSERT INTO passive_currency_gain_loss (passive_investment_id, currency, gain_loss_pct, gain_loss_updated_at) "
         "SELECT id, currency, gain_loss_pct, gain_loss_updated_at FROM passive_investments "
         "WHERE gain_loss_pct IS NOT NULL"
     )
-    op.drop_column('passive_investments', 'gain_loss_updated_at')
-    op.drop_column('passive_investments', 'gain_loss_pct')
 
 
 def _count_rows(query: str) -> int:
@@ -79,6 +90,13 @@ def downgrade() -> None:
     Only possible for single-currency data; see _refuse_downgrade_that_would_lose_data.
     """
     _refuse_downgrade_that_would_lose_data()
+    _restore_gain_loss_columns_on_investments()
+    op.drop_table('passive_currency_gain_loss')
+    op.drop_column('passive_recurring_deposits', 'currency')
+    op.drop_column('passive_transactions', 'currency')
+
+
+def _restore_gain_loss_columns_on_investments() -> None:
     op.add_column('passive_investments', sa.Column('gain_loss_pct', sa.Float(), nullable=True))
     op.add_column('passive_investments', sa.Column('gain_loss_updated_at', sa.DateTime(timezone=True), nullable=True))
     op.execute(
@@ -86,6 +104,3 @@ def downgrade() -> None:
         "FROM passive_currency_gain_loss g "
         "WHERE g.passive_investment_id = passive_investments.id AND g.currency = passive_investments.currency"
     )
-    op.drop_table('passive_currency_gain_loss')
-    op.drop_column('passive_recurring_deposits', 'currency')
-    op.drop_column('passive_transactions', 'currency')

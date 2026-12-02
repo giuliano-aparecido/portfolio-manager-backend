@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -32,17 +34,21 @@ def _parse_and_validate(body, default_currency: str = DEFAULT_PASSIVE_CURRENCY) 
     if start_date is None:
         raise AppError(400, "startDate is invalid")
 
-    end_date = None
-    if body.end_date:
-        end_date = parse_date(body.end_date)
-        if end_date is None:
-            raise AppError(400, "endDate is invalid")
-        if end_date < start_date:
-            raise AppError(400, "endDate must be on or after startDate")
-
+    end_date = _parse_end_date(body.end_date, start_date)
     notes = (body.notes or "").strip() or None
 
     return {"currency": currency, "amount_native": amount_native, "frequency": frequency, "start_date": start_date, "end_date": end_date, "notes": notes}
+
+
+def _parse_end_date(raw: str | None, start_date: datetime) -> datetime | None:
+    if not raw:
+        return None
+    end_date = parse_date(raw)
+    if end_date is None:
+        raise AppError(400, "endDate is invalid")
+    if end_date < start_date:
+        raise AppError(400, "endDate must be on or after startDate")
+    return end_date
 
 
 def _get_owned_investment(db: Session, investment_id: int, user_id: str) -> PassiveInvestment:

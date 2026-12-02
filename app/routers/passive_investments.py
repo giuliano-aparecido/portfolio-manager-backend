@@ -16,7 +16,13 @@ from app.schemas.passive import (
 )
 from app.services.locking import lock_passive_investment
 from app.services.passive_detail import compute_passive_investment_detail
-from app.services.validation import CURRENCIES, PASSIVE_TYPES, MIN_GAIN_LOSS_PCT, is_valid_currency, is_valid_gain_loss_pct, is_valid_passive_type
+from app.services.validation import (
+    MIN_GAIN_LOSS_PCT,
+    PASSIVE_TYPES,
+    is_valid_gain_loss_pct,
+    is_valid_passive_type,
+    require_valid_currency,
+)
 from app.utils import parse_int_id, to_number
 
 router = APIRouter(prefix="/passive-investments", tags=["passive-investments"])
@@ -40,16 +46,14 @@ def _parse_and_validate_investment(body) -> dict:
         raise AppError(400, "name is required")
     if not is_valid_passive_type(type_):
         raise AppError(400, f"type must be one of: {', '.join(PASSIVE_TYPES)}")
-    if not is_valid_currency(currency):
-        raise AppError(400, f"currency must be one of: {', '.join(CURRENCIES)}")
+    require_valid_currency(currency)
 
     return {"name": name, "type": type_, "currency": currency, "notes": notes}
 
 
 def _parse_gain_loss_input(item: CurrencyGainLossInput) -> tuple[str, float | None]:
     currency = (item.currency or "").strip().upper()
-    if not is_valid_currency(currency):
-        raise AppError(400, f"gainLossByCurrency currency must be one of: {', '.join(CURRENCIES)}")
+    require_valid_currency(currency, "gainLossByCurrency currency")
     if item.gain_loss_pct is None or item.gain_loss_pct == "":
         return currency, None
     gain_loss_pct = to_number(item.gain_loss_pct)
@@ -74,13 +78,24 @@ def _apply_gain_loss_by_currency(investment: PassiveInvestment, new_pct_by_curre
     for currency, new_pct in new_pct_by_currency.items():
         stored = stored_by_currency.get(currency)
         if stored is None:
-            if new_pct is not None:
-                investment.gain_loss_by_currency.append(
-                    PassiveInvestmentCurrencyGainLoss(currency=currency, gain_loss_pct=new_pct, gain_loss_updated_at=now)
-                )
-        elif _gain_loss_pct_changed(new_pct, stored.gain_loss_pct):
-            stored.gain_loss_pct = new_pct
-            stored.gain_loss_updated_at = now
+            _add_gain_loss_row(investment, currency, new_pct, now)
+        else:
+            _update_gain_loss_row(stored, new_pct, now)
+
+
+def _add_gain_loss_row(investment: PassiveInvestment, currency: str, new_pct: float | None, now: datetime) -> None:
+    if new_pct is None:
+        return
+    investment.gain_loss_by_currency.append(
+        PassiveInvestmentCurrencyGainLoss(currency=currency, gain_loss_pct=new_pct, gain_loss_updated_at=now)
+    )
+
+
+def _update_gain_loss_row(stored: PassiveInvestmentCurrencyGainLoss, new_pct: float | None, now: datetime) -> None:
+    if not _gain_loss_pct_changed(new_pct, stored.gain_loss_pct):
+        return
+    stored.gain_loss_pct = new_pct
+    stored.gain_loss_updated_at = now
 
 
 @router.get("", response_model=list[PassiveInvestmentOut])

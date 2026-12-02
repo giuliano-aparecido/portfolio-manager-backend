@@ -65,9 +65,10 @@ Six tables:
 - **TickerMetadata** — per-user, per-ticker facts (market, category, native
   currency) confirmed manually, not inferred from any transaction data.
 - **PassiveInvestment** — a named account (e.g. "Emergency fund", a
-  broker account) with a type, a default currency, and optional notes. It
-  can hold several currencies at once; its own `currency` is only a
-  default and no longer interprets any amount.
+  broker account) with a type, a currency, and optional notes. It
+  can hold several currencies at once; its own `currency` no longer
+  interprets any amount. Create requests for transactions and recurring
+  deposits that omit `currency` default to CHF, not to this field.
 - **PassiveTransaction** — the deposit/withdrawal ledger for a
   PassiveInvestment. Every row carries its own `currency`.
 - **PassiveInvestmentCurrencyGainLoss** — the optional user-reported
