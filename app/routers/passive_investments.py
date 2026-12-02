@@ -6,8 +6,15 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.dependencies.auth import get_authenticated_user_id
 from app.exceptions import AppError, NotFoundError
-from app.models import PassiveInvestment
-from app.schemas.passive import PassiveInvestmentCreateRequest, PassiveInvestmentDetail, PassiveInvestmentOut, PassiveInvestmentUpdateRequest
+from app.models import PassiveInvestment, PassiveInvestmentCurrencyGainLoss
+from app.schemas.passive import (
+    CurrencyGainLossInput,
+    PassiveInvestmentCreateRequest,
+    PassiveInvestmentDetail,
+    PassiveInvestmentOut,
+    PassiveInvestmentUpdateRequest,
+)
+from app.services.locking import lock_passive_investment
 from app.services.passive_detail import compute_passive_investment_detail
 from app.services.validation import CURRENCIES, PASSIVE_TYPES, MIN_GAIN_LOSS_PCT, is_valid_currency, is_valid_gain_loss_pct, is_valid_passive_type
 from app.utils import parse_int_id, to_number
@@ -39,6 +46,43 @@ def _parse_and_validate_investment(body) -> dict:
     return {"name": name, "type": type_, "currency": currency, "notes": notes}
 
 
+def _parse_gain_loss_input(item: CurrencyGainLossInput) -> tuple[str, float | None]:
+    currency = (item.currency or "").strip().upper()
+    if not is_valid_currency(currency):
+        raise AppError(400, f"gainLossByCurrency currency must be one of: {', '.join(CURRENCIES)}")
+    if item.gain_loss_pct is None or item.gain_loss_pct == "":
+        return currency, None
+    gain_loss_pct = to_number(item.gain_loss_pct)
+    if not is_valid_gain_loss_pct(gain_loss_pct):
+        raise AppError(400, f"gainLossPct must be a number >= {MIN_GAIN_LOSS_PCT}")
+    return currency, gain_loss_pct
+
+
+def _parse_gain_loss_by_currency(items: list[CurrencyGainLossInput]) -> dict[str, float | None]:
+    parsed: dict[str, float | None] = {}
+    for item in items:
+        currency, gain_loss_pct = _parse_gain_loss_input(item)
+        if currency in parsed:
+            raise AppError(400, f"gainLossByCurrency lists {currency} more than once")
+        parsed[currency] = gain_loss_pct
+    return parsed
+
+
+def _apply_gain_loss_by_currency(investment: PassiveInvestment, new_pct_by_currency: dict[str, float | None]) -> None:
+    stored_by_currency = {row.currency: row for row in investment.gain_loss_by_currency}
+    now = datetime.now(timezone.utc)
+    for currency, new_pct in new_pct_by_currency.items():
+        stored = stored_by_currency.get(currency)
+        if stored is None:
+            if new_pct is not None:
+                investment.gain_loss_by_currency.append(
+                    PassiveInvestmentCurrencyGainLoss(currency=currency, gain_loss_pct=new_pct, gain_loss_updated_at=now)
+                )
+        elif _gain_loss_pct_changed(new_pct, stored.gain_loss_pct):
+            stored.gain_loss_pct = new_pct
+            stored.gain_loss_updated_at = now
+
+
 @router.get("", response_model=list[PassiveInvestmentOut])
 def list_passive_investments(
     db: Session = Depends(get_db),
@@ -55,7 +99,7 @@ def create_passive_investment(
 ) -> PassiveInvestment:
     parsed = _parse_and_validate_investment(body)
 
-    # gainLossPct is deliberately never accepted here — a brand-new
+    # Gain/loss is deliberately never accepted here — a brand-new
     # investment always has zero cost basis, so entering a % at creation
     # time would be inert. It's only editable via PUT, once deposits exist.
     row = PassiveInvestment(user_id=user_id, **parsed)
@@ -92,26 +136,17 @@ def update_passive_investment(
     if existing is None:
         raise NotFoundError("Passive investment not found")
 
+    lock_passive_investment(db, parsed_id)
+
     parsed = _parse_and_validate_investment(body)
 
-    raw_gain_loss_pct = body.gain_loss_pct
-    if raw_gain_loss_pct is None or raw_gain_loss_pct == "":
-        gain_loss_pct = None
-    else:
-        parsed_gain_loss_pct = to_number(raw_gain_loss_pct)
-        if not is_valid_gain_loss_pct(parsed_gain_loss_pct):
-            raise AppError(400, f"gainLossPct must be a number >= {MIN_GAIN_LOSS_PCT}")
-        gain_loss_pct = parsed_gain_loss_pct
-
-    gain_loss_changed = _gain_loss_pct_changed(gain_loss_pct, existing.gain_loss_pct)
+    new_gain_loss_by_currency = _parse_gain_loss_by_currency(body.gain_loss_by_currency or [])
 
     existing.name = parsed["name"]
     existing.type = parsed["type"]
     existing.currency = parsed["currency"]
     existing.notes = parsed["notes"]
-    existing.gain_loss_pct = gain_loss_pct
-    if gain_loss_changed:
-        existing.gain_loss_updated_at = datetime.now(timezone.utc)
+    _apply_gain_loss_by_currency(existing, new_gain_loss_by_currency)
     db.commit()
     db.refresh(existing)
     return existing

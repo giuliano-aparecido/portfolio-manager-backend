@@ -7,13 +7,19 @@ from app.dependencies.auth import get_authenticated_user_id
 from app.exceptions import AppError, NotFoundError
 from app.models import PassiveInvestment, PassiveRecurringDeposit
 from app.schemas.passive import RecurringDepositCreateRequest, RecurringDepositOut, RecurringDepositUpdateRequest
-from app.services.validation import RECURRING_FREQUENCIES, is_valid_recurring_frequency
+from app.services.validation import (
+    DEFAULT_PASSIVE_CURRENCY,
+    RECURRING_FREQUENCIES,
+    is_valid_recurring_frequency,
+    parse_currency_or_default,
+)
 from app.utils import parse_date, parse_int_id, to_number
 
 router = APIRouter(prefix="/passive-investments/{investment_id}/recurring-deposit", tags=["passive-recurring-deposit"])
 
 
-def _parse_and_validate(body) -> dict:
+def _parse_and_validate(body, default_currency: str = DEFAULT_PASSIVE_CURRENCY) -> dict:
+    currency = parse_currency_or_default(body.currency, default_currency)
     amount_native = to_number(body.amount_native)
     if amount_native is None or amount_native <= 0:
         raise AppError(400, "amountNative must be a positive number")
@@ -36,7 +42,7 @@ def _parse_and_validate(body) -> dict:
 
     notes = (body.notes or "").strip() or None
 
-    return {"amount_native": amount_native, "frequency": frequency, "start_date": start_date, "end_date": end_date, "notes": notes}
+    return {"currency": currency, "amount_native": amount_native, "frequency": frequency, "start_date": start_date, "end_date": end_date, "notes": notes}
 
 
 def _get_owned_investment(db: Session, investment_id: int, user_id: str) -> PassiveInvestment:
@@ -88,10 +94,11 @@ def update_recurring_deposit(
     if existing_rule is None:
         raise NotFoundError("No recurring deposit rule exists for this investment")
 
-    parsed = _parse_and_validate(body)
+    parsed = _parse_and_validate(body, default_currency=existing_rule.currency)
     # lastGeneratedDate is deliberately never written here — the catch-up
     # scan always filters by comparing actual occurrence timestamps to it,
     # so it stays correct even after startDate/frequency change underneath it.
+    existing_rule.currency = parsed["currency"]
     existing_rule.amount_native = parsed["amount_native"]
     existing_rule.frequency = parsed["frequency"]
     existing_rule.start_date = parsed["start_date"]

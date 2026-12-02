@@ -122,6 +122,7 @@ def materialize_due_recurring_deposits(
                     passive_investment_id=rule.passive_investment_id,
                     type="DEPOSIT",
                     date=date,
+                    currency=rule.currency,
                     amount_native=rule.amount_native,
                     notes=rule.notes or "Recurring deposit",
                 )

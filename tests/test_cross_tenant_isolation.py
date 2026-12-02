@@ -56,11 +56,13 @@ def owner_data(db_session: Session) -> OwnerData:
     db_session.flush()
 
     passive_txn = PassiveTransaction(
+        currency="USD",
         passive_investment_id=investment.id, type="DEPOSIT", date=datetime(2024, 1, 1, tzinfo=timezone.utc), amount_native=1000
     )
     db_session.add(passive_txn)
     db_session.add(
         PassiveRecurringDeposit(
+            currency="USD",
             passive_investment_id=investment.id, amount_native=50, start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
             frequency="MONTHLY", end_date=None, last_generated_date=None,
         )

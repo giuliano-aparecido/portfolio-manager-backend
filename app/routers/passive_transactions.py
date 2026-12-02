@@ -8,14 +8,14 @@ from app.models import PassiveInvestment, PassiveTransaction
 from app.schemas.passive import PassiveTransactionCreateRequest, PassiveTransactionOut, PassiveTransactionUpdateRequest
 from app.services.ledger import PassiveLedgerTxn, validate_cash_ledger_integrity
 from app.services.locking import lock_passive_investment
-from app.services.validation import PASSIVE_TXN_TYPES, is_valid_passive_txn_type
+from app.services.validation import PASSIVE_TXN_TYPES, is_valid_passive_txn_type, parse_currency_or_default
 from app.utils import parse_date, parse_int_id, to_number
 
 router = APIRouter(prefix="/passive-investments/{investment_id}/transactions", tags=["passive-transactions"])
 
 
 def _to_ledger_txn(t: PassiveTransaction) -> PassiveLedgerTxn:
-    return PassiveLedgerTxn(date=t.date, type=t.type, amount_native=t.amount_native, id=t.id)
+    return PassiveLedgerTxn(date=t.date, type=t.type, amount_native=t.amount_native, currency=t.currency, id=t.id)
 
 
 @router.post("", response_model=PassiveTransactionOut, status_code=201)
@@ -36,6 +36,7 @@ def create_passive_transaction(
     date = parse_date(body.date)
     if date is None:
         raise AppError(400, "date is invalid")
+    currency = parse_currency_or_default(body.currency)
     amount_native = to_number(body.amount_native)
     if amount_native is None or amount_native <= 0:
         raise AppError(400, "amountNative must be a positive number")
@@ -52,12 +53,14 @@ def create_passive_transaction(
         .order_by(PassiveTransaction.date.asc(), PassiveTransaction.id.asc())
         .all()
     )
-    candidate = PassiveLedgerTxn(date=date, type=txn_type, amount_native=amount_native)
+    candidate = PassiveLedgerTxn(date=date, type=txn_type, amount_native=amount_native, currency=currency)
     validation = validate_cash_ledger_integrity([_to_ledger_txn(t) for t in existing_txns] + [candidate])
     if not validation["valid"]:
         raise AppError(400, validation["error"])
 
-    row = PassiveTransaction(passive_investment_id=inv_id, type=txn_type, date=date, amount_native=amount_native, notes=notes)
+    row = PassiveTransaction(
+        passive_investment_id=inv_id, type=txn_type, date=date, currency=currency, amount_native=amount_native, notes=notes
+    )
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -98,6 +101,7 @@ def update_passive_transaction(
     date = parse_date(body.date)
     if date is None:
         raise AppError(400, "date is invalid")
+    currency = parse_currency_or_default(body.currency, default=existing_txn.currency)
     amount_native = to_number(body.amount_native)
     if amount_native is None or amount_native <= 0:
         raise AppError(400, "amountNative must be a positive number")
@@ -111,13 +115,16 @@ def update_passive_transaction(
         .order_by(PassiveTransaction.date.asc(), PassiveTransaction.id.asc())
         .all()
     )
-    candidate = PassiveLedgerTxn(date=date, type=txn_type, amount_native=amount_native, id=existing_txn.id)
+    candidate = PassiveLedgerTxn(
+        date=date, type=txn_type, amount_native=amount_native, currency=currency, id=existing_txn.id
+    )
     validation = validate_cash_ledger_integrity([_to_ledger_txn(t) for t in others] + [candidate])
     if not validation["valid"]:
         raise AppError(400, validation["error"])
 
     existing_txn.date = date
     existing_txn.type = txn_type
+    existing_txn.currency = currency
     existing_txn.amount_native = amount_native
     existing_txn.notes = notes
     db.commit()

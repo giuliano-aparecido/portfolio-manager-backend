@@ -1,6 +1,8 @@
+from app.exceptions import AppError
 from app.services.ticker_config import CATEGORIES, MARKETS
 
 CURRENCIES = ["USD", "CHF", "GBP", "CAD", "SGD", "EUR"]
+DEFAULT_PASSIVE_CURRENCY = "CHF"
 TRANSACTION_TYPES = ["BUY", "SELL", "DIVIDEND", "DRIP"]
 
 # Passive investment enums — lib/passive/validation.ts
@@ -8,6 +10,13 @@ PASSIVE_TYPES = ["CASH", "PENSION_FUND", "INVESTMENT_FUND", "OTHER"]
 PASSIVE_TXN_TYPES = ["DEPOSIT", "WITHDRAWAL"]
 RECURRING_FREQUENCIES = ["WEEKLY", "MONTHLY", "YEARLY"]
 MIN_GAIN_LOSS_PCT = -100  # a fund can't lose more than 100% of contributed capital
+
+
+def parse_currency_or_default(raw: str | None, default: str = DEFAULT_PASSIVE_CURRENCY) -> str:
+    currency = (raw or "").strip().upper() or default
+    if not is_valid_currency(currency):
+        raise AppError(400, f"currency must be one of: {', '.join(CURRENCIES)}")
+    return currency
 
 
 def is_valid_market(value: str) -> bool:

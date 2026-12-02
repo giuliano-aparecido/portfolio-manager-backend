@@ -26,7 +26,8 @@ class PassiveTransaction(Base):
 
     type: Mapped[str] = mapped_column(String, nullable=False)  # "DEPOSIT" | "WITHDRAWAL"
     date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    # Native currency, always stored positive — type gives the sign.
+    currency: Mapped[str] = mapped_column(String, nullable=False)
+    # In `currency`, always stored positive — type gives the sign.
     amount_native: Mapped[float] = mapped_column(Float, nullable=False)
     notes: Mapped[str | None] = mapped_column(String, nullable=True)
 

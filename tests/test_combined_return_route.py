@@ -3,7 +3,14 @@ from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.models import PassiveInvestment, PassiveTransaction, PortfolioTransaction, TickerMetadata, User
+from app.models import (
+    PassiveInvestment,
+    PassiveInvestmentCurrencyGainLoss,
+    PassiveTransaction,
+    PortfolioTransaction,
+    TickerMetadata,
+    User,
+)
 from app.services.portfolio_rollup_service import securities_cash_flows_chf
 from app.services.price_service import PriceQuote
 
@@ -55,10 +62,11 @@ def test_combined_pools_securities_and_passive(
     authed_client: TestClient, db_session: Session, test_user: User, monkeypatch
 ) -> None:
     _buy(db_session, test_user)  # +10%
-    inv = PassiveInvestment(user_id=test_user.id, name="Pillar 3a", type="Pillar 3a", currency="CHF", gain_loss_pct=30.0)
+    inv = PassiveInvestment(user_id=test_user.id, name="Pillar 3a", type="Pillar 3a", currency="CHF")
+    inv.gain_loss_by_currency.append(PassiveInvestmentCurrencyGainLoss(currency="CHF", gain_loss_pct=30.0))
     db_session.add(inv)
     db_session.flush()
-    db_session.add(PassiveTransaction(passive_investment_id=inv.id, type="DEPOSIT", date=YEAR_AGO, amount_native=1000))
+    db_session.add(PassiveTransaction(currency="CHF", passive_investment_id=inv.id, type="DEPOSIT", date=YEAR_AGO, amount_native=1000))
     db_session.flush()
     _mock_prices(monkeypatch)
 
@@ -104,12 +112,15 @@ def test_cash_flow_signs() -> None:
 
 
 def _passive(db: Session, user: User, gain_loss_pct, deposit: float = 1000, withdrawal: float = 0) -> PassiveInvestment:
-    inv = PassiveInvestment(user_id=user.id, name="P", type="Pillar 3a", currency="CHF", gain_loss_pct=gain_loss_pct)
+    inv = PassiveInvestment(user_id=user.id, name="P", type="Pillar 3a", currency="CHF")
+    if gain_loss_pct is not None:
+        inv.gain_loss_by_currency.append(PassiveInvestmentCurrencyGainLoss(currency="CHF", gain_loss_pct=gain_loss_pct))
     db.add(inv)
     db.flush()
-    db.add(PassiveTransaction(passive_investment_id=inv.id, type="DEPOSIT", date=YEAR_AGO, amount_native=deposit))
+    db.add(PassiveTransaction(currency="CHF", passive_investment_id=inv.id, type="DEPOSIT", date=YEAR_AGO, amount_native=deposit))
     if withdrawal:
         db.add(PassiveTransaction(
+            currency="CHF",
             passive_investment_id=inv.id, type="WITHDRAWAL", date=YEAR_AGO + timedelta(days=180), amount_native=withdrawal))
     db.flush()
     return inv

@@ -30,9 +30,11 @@ from app.models import (
     TickerMetadata,
     User,
 )
+from app.models import PassiveInvestmentCurrencyGainLoss
+from app.routers.passive_investments import update_passive_investment
 from app.routers.passive_transactions import create_passive_transaction
 from app.routers.portfolio_transactions import create_transaction
-from app.schemas.passive import PassiveTransactionCreateRequest
+from app.schemas.passive import PassiveInvestmentUpdateRequest, PassiveTransactionCreateRequest
 from app.schemas.portfolio import TransactionCreateRequest
 from app.services.recurring import materialize_due_recurring_deposits
 
@@ -127,6 +129,7 @@ class TestPassiveTransactionRace:
         setup_session.flush()
         setup_session.add(
             PassiveTransaction(
+                currency="USD",
                 passive_investment_id=inv.id, type="DEPOSIT", date=datetime(2024, 1, 1, tzinfo=timezone.utc),
                 amount_native=1000,
             )
@@ -143,7 +146,7 @@ class TestPassiveTransactionRace:
                 conn = engine.connect()
                 session = Session(bind=conn)
                 try:
-                    body = PassiveTransactionCreateRequest(type="WITHDRAWAL", date="2024-06-01", amountNative=800)
+                    body = PassiveTransactionCreateRequest(type="WITHDRAWAL", date="2024-06-01", currency="USD", amountNative=800)
                     barrier.wait()
                     try:
                         row = create_passive_transaction(investment_id=str(inv_id), body=body, db=session, user_id=user_id)
@@ -181,6 +184,7 @@ class TestRecurringDepositMaterializationRace:
         setup_session.flush()
         setup_session.add(
             PassiveRecurringDeposit(
+                currency="USD",
                 passive_investment_id=inv.id, amount_native=100, start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
                 frequency="MONTHLY", end_date=None, last_generated_date=None,
             )
@@ -227,5 +231,59 @@ class TestRecurringDepositMaterializationRace:
             # lock, both threads independently see last_generated_date=None
             # and each insert all 6, producing 12.
             assert len(generated) == 6, f"expected exactly 6 materialized deposits (no double-insert), got {len(generated)}"
+        finally:
+            _delete_user_cascade(user_id)
+
+
+class TestPassiveInvestmentGainLossRace:
+    def test_two_concurrent_saves_insert_one_gain_loss_row_per_currency(self, setup_session: Session) -> None:
+        user = User(email="race-gain-loss@example.com", name="Race Test")
+        setup_session.add(user)
+        setup_session.flush()
+        inv = PassiveInvestment(user_id=user.id, name="Gain Loss Fund", type="INVESTMENT_FUND", currency="USD")
+        setup_session.add(inv)
+        user_id = user.id
+        setup_session.flush()
+        inv_id = inv.id
+        setup_session.commit()
+
+        try:
+            barrier = threading.Barrier(2)
+            errors: list[Exception] = []
+
+            def save() -> None:
+                conn = engine.connect()
+                session = Session(bind=conn)
+                try:
+                    body = PassiveInvestmentUpdateRequest(
+                        name="Gain Loss Fund", type="INVESTMENT_FUND", currency="USD",
+                        gainLossByCurrency=[{"currency": "EUR", "gainLossPct": 5}],
+                    )
+                    barrier.wait()
+                    try:
+                        update_passive_investment(investment_id=str(inv_id), body=body, db=session, user_id=user_id)
+                    except Exception as exc:
+                        errors.append(exc)
+                finally:
+                    session.close()
+                    conn.close()
+
+            t1 = threading.Thread(target=save)
+            t2 = threading.Thread(target=save)
+            t1.start()
+            t2.start()
+            t1.join(timeout=15)
+            t2.join(timeout=15)
+
+            verify_conn = engine.connect()
+            verify = Session(bind=verify_conn)
+            try:
+                rows = verify.query(PassiveInvestmentCurrencyGainLoss).filter_by(passive_investment_id=inv_id).all()
+            finally:
+                verify.close()
+                verify_conn.close()
+
+            assert errors == [], f"concurrent saves must not hit the unique constraint, got {errors}"
+            assert len(rows) == 1
         finally:
             _delete_user_cascade(user_id)
