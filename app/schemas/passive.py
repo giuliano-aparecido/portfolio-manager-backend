@@ -12,12 +12,26 @@ class PassiveInvestmentCreateRequest(CamelModel):
     notes: str | None = None
 
 
+class CurrencyGainLossInput(CamelModel):
+    currency: str | None = None
+    # None or "" clears the stored percentage for this currency.
+    gain_loss_pct: float | str | None = None
+
+
 class PassiveInvestmentUpdateRequest(CamelModel):
     name: str | None = None
     type: str | None = None
     currency: str | None = None
     notes: str | None = None
-    gain_loss_pct: float | str | None = None
+    # None leaves every stored percentage untouched; currencies not listed
+    # are left untouched too.
+    gain_loss_by_currency: list[CurrencyGainLossInput] | None = None
+
+
+class CurrencyGainLossOut(CamelModel):
+    currency: str
+    gain_loss_pct: float | None
+    gain_loss_updated_at: datetime | None
 
 
 class PassiveInvestmentOut(CamelModel):
@@ -26,8 +40,7 @@ class PassiveInvestmentOut(CamelModel):
     type: str
     currency: str
     notes: str | None
-    gain_loss_pct: float | None
-    gain_loss_updated_at: datetime | None
+    gain_loss_by_currency: list[CurrencyGainLossOut]
     created_at: datetime
     updated_at: datetime
 
@@ -38,6 +51,7 @@ class PassiveInvestmentOut(CamelModel):
 class PassiveTransactionCreateRequest(CamelModel):
     type: str | None = None
     date: str | None = None
+    currency: str | None = None
     amount_native: float | None = None
     notes: str | None = None
 
@@ -45,6 +59,7 @@ class PassiveTransactionCreateRequest(CamelModel):
 class PassiveTransactionUpdateRequest(CamelModel):
     type: str | None = None
     date: str | None = None
+    currency: str | None = None
     amount_native: float | None = None
     notes: str | None = None
 
@@ -54,6 +69,7 @@ class PassiveTransactionOut(CamelModel):
     passive_investment_id: int
     type: str
     date: datetime
+    currency: str
     amount_native: float
     notes: str | None
     created_at: datetime
@@ -63,6 +79,7 @@ class PassiveTransactionOut(CamelModel):
 
 
 class RecurringDepositCreateRequest(CamelModel):
+    currency: str | None = None
     amount_native: float | None = None
     frequency: str | None = None
     start_date: str | None = None
@@ -71,6 +88,7 @@ class RecurringDepositCreateRequest(CamelModel):
 
 
 class RecurringDepositUpdateRequest(CamelModel):
+    currency: str | None = None
     amount_native: float | None = None
     frequency: str | None = None
     start_date: str | None = None
@@ -81,6 +99,7 @@ class RecurringDepositUpdateRequest(CamelModel):
 class RecurringDepositOut(CamelModel):
     id: int
     passive_investment_id: int
+    currency: str
     amount_native: float
     start_date: datetime
     frequency: str
@@ -95,12 +114,14 @@ class PassiveTransactionRow(CamelModel):
     id: int
     date: datetime
     type: str
+    currency: str
     amount_native: float
     notes: str | None
 
 
 class PassiveRecurringDepositInfo(CamelModel):
     id: int
+    currency: str
     amount_native: float
     start_date: datetime
     frequency: str
@@ -108,21 +129,35 @@ class PassiveRecurringDepositInfo(CamelModel):
     notes: str | None
 
 
+class PassiveCurrencyBalance(CamelModel):
+    """One currency of a passive investment. The CHF fields are None when
+    that currency's FX rate could not be fetched (see fx_error).
+    """
+
+    currency: str
+    cost_basis_native: float
+    market_value_native: float
+    unrealized_gain_native: float
+    gain_loss_pct: float | None
+    gain_loss_updated_at: datetime | None
+    fx_rate_to_chf: float | None = None
+    cost_basis_chf: float | None = None
+    market_value_chf: float | None = None
+    unrealized_gain_chf: float | None = None
+    fx_error: str | None = None
+
+
 class PassiveInvestmentDetail(CamelModel):
     id: int
     name: str
     type: str
     currency: str
-    cost_basis_native: float
+    # Totals over the balances whose FX rate was available, converted at
+    # the current rate.
     cost_basis_chf: float
-    market_value_native: float
     market_value_chf: float
-    unrealized_gain_native: float
     unrealized_gain_chf: float
-    gain_loss_pct: float | None
-    gain_loss_updated_at: datetime | None
-    fx_rate_to_chf: float | None = None
-    fx_error: str | None = None
+    balances: list[PassiveCurrencyBalance]
     notes: str | None
     transactions: list[PassiveTransactionRow]
     recurring_deposit: PassiveRecurringDepositInfo | None
@@ -133,14 +168,10 @@ class PassiveInvestmentRollupRow(CamelModel):
     name: str
     type: str
     currency: str
-    cost_basis_native: float
+    currencies: list[str]
     cost_basis_chf: float
-    market_value_native: float
     market_value_chf: float
-    unrealized_gain_native: float
     unrealized_gain_chf: float
-    gain_loss_pct: float | None
-    gain_loss_updated_at: datetime | None
     notes: str | None
 
 

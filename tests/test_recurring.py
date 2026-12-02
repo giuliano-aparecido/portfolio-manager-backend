@@ -95,9 +95,18 @@ class TestMaterializeDueRecurringDeposits:
         db_session.flush()
         return investment
 
+    def _transactions_by_date(self, db_session: Session, investment: PassiveInvestment) -> list[PassiveTransaction]:
+        return (
+            db_session.query(PassiveTransaction)
+            .filter(PassiveTransaction.passive_investment_id == investment.id)
+            .order_by(PassiveTransaction.date)
+            .all()
+        )
+
     def test_creates_deposit_rows_and_advances_last_generated_date(self, db_session: Session) -> None:
         investment = self._make_investment(db_session)
         rule = PassiveRecurringDeposit(
+            currency="CHF",
             passive_investment_id=investment.id,
             amount_native=100,
             start_date=d("2024-01-01"),
@@ -108,21 +117,38 @@ class TestMaterializeDueRecurringDeposits:
 
         materialize_due_recurring_deposits(db_session, passive_investment_id=investment.id, until=d("2024-03-01"))
 
-        txns = (
-            db_session.query(PassiveTransaction)
-            .filter(PassiveTransaction.passive_investment_id == investment.id)
-            .order_by(PassiveTransaction.date)
-            .all()
-        )
+        txns = self._transactions_by_date(db_session, investment)
         assert [iso(t.date) for t in txns] == ["2024-01-01", "2024-02-01", "2024-03-01"]
         assert all(t.type == "DEPOSIT" and t.amount_native == 100 and t.notes == "Recurring deposit" for t in txns)
 
         db_session.refresh(rule)
         assert iso(rule.last_generated_date) == "2024-03-01"
 
+    def test_generated_deposits_carry_the_rules_currency(self, db_session: Session) -> None:
+        investment = self._make_investment(db_session)
+        db_session.add(
+            PassiveRecurringDeposit(
+                currency="USD",
+                passive_investment_id=investment.id,
+                amount_native=100,
+                start_date=d("2024-01-01"),
+                frequency="MONTHLY",
+            )
+        )
+        db_session.flush()
+
+        materialize_due_recurring_deposits(db_session, passive_investment_id=investment.id, until=d("2024-02-01"))
+
+        currencies = {
+            t.currency
+            for t in db_session.query(PassiveTransaction).filter(PassiveTransaction.passive_investment_id == investment.id)
+        }
+        assert currencies == {"USD"}
+
     def test_uses_rule_notes_verbatim_when_set(self, db_session: Session) -> None:
         investment = self._make_investment(db_session)
         rule = PassiveRecurringDeposit(
+            currency="CHF",
             passive_investment_id=investment.id,
             amount_native=50,
             start_date=d("2024-01-01"),
@@ -140,6 +166,7 @@ class TestMaterializeDueRecurringDeposits:
     def test_no_op_when_nothing_due(self, db_session: Session) -> None:
         investment = self._make_investment(db_session)
         rule = PassiveRecurringDeposit(
+            currency="CHF",
             passive_investment_id=investment.id,
             amount_native=50,
             start_date=d("2024-01-01"),
@@ -161,6 +188,7 @@ class TestMaterializeDueRecurringDeposits:
     def test_respects_end_date(self, db_session: Session) -> None:
         investment = self._make_investment(db_session)
         rule = PassiveRecurringDeposit(
+            currency="CHF",
             passive_investment_id=investment.id,
             amount_native=10,
             start_date=d("2024-01-01"),

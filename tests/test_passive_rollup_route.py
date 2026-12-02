@@ -4,6 +4,42 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.models import PassiveInvestment, PassiveTransaction, User
+from app.services.passive_rollup_service import compute_passive_rollup_with_flows
+from tests.passive_helpers import add_gain_loss
+
+JAN_1 = datetime(2024, 1, 1, tzinfo=timezone.utc)
+JAN_15 = datetime(2024, 1, 15, tzinfo=timezone.utc)
+
+
+def add_deposit(db_session: Session, inv: PassiveInvestment, currency: str, amount: float, date: datetime = JAN_1) -> None:
+    db_session.add(
+        PassiveTransaction(
+            passive_investment_id=inv.id, type="DEPOSIT", date=date, currency=currency, amount_native=amount
+        )
+    )
+
+
+def make_investment(db_session: Session, user: User, name: str, currency: str = "CHF") -> PassiveInvestment:
+    inv = PassiveInvestment(user_id=user.id, name=name, type="INVESTMENT_FUND", currency=currency)
+    db_session.add(inv)
+    db_session.flush()
+    return inv
+
+
+def add_two_usd_funds_and_one_chf_fund(db_session: Session, user: User) -> None:
+    for name, currency, amount in [("USD Fund A", "USD", 100), ("USD Fund B", "USD", 100), ("CHF Fund", "CHF", 500)]:
+        add_deposit(db_session, make_investment(db_session, user, name, currency), currency, amount)
+    db_session.flush()
+
+
+def stub_fx(monkeypatch, rates: dict[str, float]) -> None:
+    def fake_fx(ccy: str, force_refresh: bool = False) -> float:
+        if ccy not in rates:
+            raise RuntimeError(f"No FX rate available for {ccy}")
+        return rates[ccy]
+
+    monkeypatch.setattr("app.services.passive_rollup_service.fetch_fx_rate_to_chf", fake_fx)
+
 
 
 class TestPassiveRollupRoute:
@@ -11,7 +47,7 @@ class TestPassiveRollupRoute:
         inv = PassiveInvestment(user_id=test_user.id, name="Test", type="CASH", currency="USD")
         db_session.add(inv)
         db_session.flush()
-        db_session.add(PassiveTransaction(passive_investment_id=inv.id, type="DEPOSIT", date=datetime(2024, 1, 1, tzinfo=timezone.utc), amount_native=1000))
+        add_deposit(db_session, inv, "USD", 1000)
         db_session.flush()
 
         monkeypatch.setattr("app.services.passive_rollup_service.fetch_fx_rate_to_chf", lambda ccy, force_refresh=False: 0.9)
@@ -22,36 +58,6 @@ class TestPassiveRollupRoute:
         assert len(body["rows"]) == 1
         assert body["rows"][0]["costBasisCHF"] == 900
         assert body["totalMarketValueCHF"] == 900
-
-    def test_fx_error_names_the_affected_investments(
-        self, authed_client: TestClient, db_session: Session, test_user: User, monkeypatch
-    ) -> None:
-        # Two USD investments and one CHF investment. USD's FX fetch fails;
-        # CHF's succeeds. Both USD investments should be named in the
-        # error — not just "USD failed", which gives no way to tell which
-        # rows are missing from the totals below.
-        usd_a = PassiveInvestment(user_id=test_user.id, name="USD Fund A", type="CASH", currency="USD")
-        usd_b = PassiveInvestment(user_id=test_user.id, name="USD Fund B", type="CASH", currency="USD")
-        chf_fund = PassiveInvestment(user_id=test_user.id, name="CHF Fund", type="CASH", currency="CHF")
-        db_session.add_all([usd_a, usd_b, chf_fund])
-        db_session.flush()
-        db_session.add(PassiveTransaction(passive_investment_id=chf_fund.id, type="DEPOSIT", date=datetime(2024, 1, 1, tzinfo=timezone.utc), amount_native=500))
-        db_session.flush()
-
-        def fake_fx(ccy: str, force_refresh: bool = False) -> float:
-            if ccy == "USD":
-                raise RuntimeError("No FX rate available for USD")
-            return 1.0
-
-        monkeypatch.setattr("app.services.passive_rollup_service.fetch_fx_rate_to_chf", fake_fx)
-
-        response = authed_client.get("/passive-rollup")
-        assert response.status_code == 200
-        body = response.json()
-        assert [r["name"] for r in body["rows"]] == ["CHF Fund"]
-        assert len(body["fxErrors"]) == 1
-        assert body["fxErrors"][0]["currency"] == "USD"
-        assert set(body["fxErrors"][0]["affectedInvestments"]) == {"USD Fund A", "USD Fund B"}
 
     def test_returns_all_zeros_for_empty_input(self, authed_client: TestClient) -> None:
         response = authed_client.get("/passive-rollup")
@@ -86,7 +92,7 @@ class TestPassiveRollupRoute:
 
         currencies = [f"C{i:02d}" for i in range(MAX_FETCH_WORKERS + 2)]
         for i, ccy in enumerate(currencies):
-            db_session.add(PassiveInvestment(user_id=test_user.id, name=f"Fund {i}", type="CASH", currency=ccy))
+            add_deposit(db_session, make_investment(db_session, test_user, f"Fund {i}", ccy), ccy, 10)
         db_session.flush()
 
         monkeypatch.setattr("app.services.passive_rollup_service.fetch_fx_rate_to_chf", lambda ccy, force_refresh=False: 1.0)
@@ -123,3 +129,121 @@ class TestPassiveRollupRoute:
         assert response.status_code == 500
         assert response.json() == {"error": "Internal server error"}
         assert "supersecret" not in response.text
+
+
+
+class TestPassiveRollupFxErrors:
+    def test_fx_error_names_the_affected_investments(
+        self, authed_client: TestClient, db_session: Session, test_user: User, monkeypatch
+    ) -> None:
+        # Both USD investments must be named in the error, not just "USD
+        # failed", which gives no way to tell which rows are missing from the totals.
+        add_two_usd_funds_and_one_chf_fund(db_session, test_user)
+        stub_fx(monkeypatch, {"CHF": 1.0})
+
+        response = authed_client.get("/passive-rollup")
+        assert response.status_code == 200
+        body = response.json()
+        assert [r["name"] for r in body["rows"]] == ["CHF Fund"]
+        assert len(body["fxErrors"]) == 1
+        assert body["fxErrors"][0]["currency"] == "USD"
+        assert set(body["fxErrors"][0]["affectedInvestments"]) == {"USD Fund A", "USD Fund B"}
+
+    def test_investment_is_dropped_and_reported_when_any_of_its_currencies_has_no_fx(
+        self, authed_client: TestClient, db_session: Session, test_user: User, monkeypatch
+    ) -> None:
+        mixed = make_investment(db_session, test_user, "Mixed")
+        add_deposit(db_session, mixed, "CHF", 1000)
+        add_deposit(db_session, mixed, "USD", 100)
+        chf_only = make_investment(db_session, test_user, "Savings")
+        add_deposit(db_session, chf_only, "CHF", 50)
+        db_session.flush()
+        stub_fx(monkeypatch, {"CHF": 1.0})
+
+        body = authed_client.get("/passive-rollup").json()
+
+        assert [r["name"] for r in body["rows"]] == ["Savings"]
+        [fx_error] = body["fxErrors"]
+        assert fx_error["currency"] == "USD"
+        assert fx_error["affectedInvestments"] == ["Mixed"]
+
+
+
+class TestMultiCurrencyRollup:
+    def test_row_sums_currencies_at_their_own_rates_and_lists_them(
+        self, authed_client: TestClient, db_session: Session, test_user: User, monkeypatch
+    ) -> None:
+        inv = make_investment(db_session, test_user, "IBKR")
+        add_deposit(db_session, inv, "CHF", 1000)
+        add_deposit(db_session, inv, "USD", 100)
+        add_gain_loss(db_session, inv, "USD", 10)
+        db_session.flush()
+        stub_fx(monkeypatch, {"CHF": 1.0, "USD": 0.8})
+
+        body = authed_client.get("/passive-rollup").json()
+
+        [row] = body["rows"]
+        assert row["currencies"] == ["CHF", "USD"]
+        assert row["costBasisCHF"] == 1000 + 100 * 0.8
+        assert row["marketValueCHF"] == 1000 + 110 * 0.8
+        assert row["unrealizedGainCHF"] == 110 * 0.8 - 100 * 0.8
+        assert body["totalMarketValueCHF"] == row["marketValueCHF"]
+
+    def test_single_chf_investment_keeps_its_chf_totals(
+        self, authed_client: TestClient, db_session: Session, test_user: User, monkeypatch
+    ) -> None:
+        inv = make_investment(db_session, test_user, "Savings")
+        add_deposit(db_session, inv, "CHF", 1000)
+        add_gain_loss(db_session, inv, "CHF", 5)
+        db_session.flush()
+        stub_fx(monkeypatch, {"CHF": 1.0})
+
+        [row] = authed_client.get("/passive-rollup").json()["rows"]
+
+        assert (row["currencies"], row["costBasisCHF"], row["marketValueCHF"]) == (["CHF"], 1000, 1050)
+
+
+
+class TestPassiveRollupFlows:
+    def test_flows_use_each_transactions_own_currency_rate_and_per_currency_terminal_value(
+        self, db_session: Session, test_user: User, monkeypatch
+    ) -> None:
+        inv = make_investment(db_session, test_user, "IBKR")
+        add_deposit(db_session, inv, "CHF", 1000, JAN_1)
+        add_deposit(db_session, inv, "USD", 100, JAN_15)
+        add_gain_loss(db_session, inv, "CHF", 10)
+        add_gain_loss(db_session, inv, "USD", 20)
+        stub_fx(monkeypatch, {"CHF": 1.0, "USD": 0.8})
+
+        _, flows = compute_passive_rollup_with_flows(db_session, test_user.id)
+
+        dated_flows = sorted(f for f in flows if f[0] in (JAN_1, JAN_15))
+        assert dated_flows == [(JAN_1, -1000.0), (JAN_15, -100 * 0.8)]
+        terminal_values = sorted(amount for date, amount in flows if date not in (JAN_1, JAN_15))
+        assert terminal_values == [100 * 1.2 * 0.8, 1100.0]
+
+    def test_currency_without_reported_gain_loss_stays_out_of_flows(
+        self, db_session: Session, test_user: User, monkeypatch
+    ) -> None:
+        inv = make_investment(db_session, test_user, "IBKR")
+        add_deposit(db_session, inv, "CHF", 1000, JAN_1)
+        add_deposit(db_session, inv, "USD", 100, JAN_15)
+        add_gain_loss(db_session, inv, "USD", 20)
+        stub_fx(monkeypatch, {"CHF": 1.0, "USD": 0.8})
+
+        _, flows = compute_passive_rollup_with_flows(db_session, test_user.id)
+
+        assert [round(amount, 6) for _, amount in sorted(flows)] == [-80.0, 96.0]
+
+    def test_investment_dropped_for_missing_fx_contributes_no_flows(
+        self, db_session: Session, test_user: User, monkeypatch
+    ) -> None:
+        inv = make_investment(db_session, test_user, "IBKR")
+        add_deposit(db_session, inv, "CHF", 1000, JAN_1)
+        add_deposit(db_session, inv, "USD", 100, JAN_15)
+        add_gain_loss(db_session, inv, "CHF", 10)
+        stub_fx(monkeypatch, {"CHF": 1.0})
+
+        _, flows = compute_passive_rollup_with_flows(db_session, test_user.id)
+
+        assert flows == []

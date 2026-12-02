@@ -65,13 +65,18 @@ Six tables:
 - **TickerMetadata** — per-user, per-ticker facts (market, category, native
   currency) confirmed manually, not inferred from any transaction data.
 - **PassiveInvestment** — a named account (e.g. "Emergency fund", a
-  pension fund) with a type, currency, optional notes, and an optional
-  user-reported gain/loss percentage.
+  broker account) with a type, a currency, and optional notes. It
+  can hold several currencies at once; its own `currency` no longer
+  interprets any amount. Create requests for transactions and recurring
+  deposits that omit `currency` default to CHF, not to this field.
 - **PassiveTransaction** — the deposit/withdrawal ledger for a
-  PassiveInvestment.
+  PassiveInvestment. Every row carries its own `currency`.
+- **PassiveInvestmentCurrencyGainLoss** — the optional user-reported
+  gain/loss percentage for one currency of a PassiveInvestment (unique per
+  investment and currency), with the timestamp of its last actual change.
 - **PassiveRecurringDeposit** — an optional, strictly 1:1 recurring
   schedule attached to a PassiveInvestment (weekly/monthly/yearly, with an
-  optional end date).
+  optional end date) in its own `currency`; generated deposits copy it.
 
 Monetary fields throughout (`quantity`, `price_per_share`, `cash_amount`,
 `fx_rate_to_chf`, `amount_native`, `gain_loss_pct`) are `Float`
@@ -104,15 +109,29 @@ today's market value as the terminal inflow. Exposed as `xirrPct` on
 when no meaningful rate exists. Tickers with a failed price/FX fetch are
 excluded from the flows, as from every other total. Passive flows are
 converted at today's FX rate (the ledger stores no historical rate), and
-passive market value is derived from the user-entered `gain_loss_pct`, so
-its contribution is only as accurate as that input. The plain
+passive market value is derived from the user-entered per-currency
+`gain_loss_pct`, so its contribution is only as accurate as that input; a
+currency with no percentage entered stays out of the flows. The plain
 `(value - cost) / cost` figure remains, labelled "Unrealized G/L %".
 
-**Passive ledger** (`services/ledger.py`): cost basis is simply the net of
-all deposits minus withdrawals. A separate integrity check rejects any
-transaction ordering where the running balance would go negative — this
-runs at mutation time, not just at read time, so a bad edit can't corrupt
-the ledger silently.
+**Passive ledger** (`services/ledger.py`): each currency of a passive
+investment is its own ledger, and cost basis per currency is the net of
+its deposits minus withdrawals. A separate integrity check rejects any
+transaction ordering where a currency's running balance would go negative
+(a USD withdrawal is never covered by CHF deposits) — this runs at
+mutation time, not just at read time, so a bad edit can't corrupt the
+ledger silently.
+
+**Passive multi-currency valuation** (`services/passive_balances.py`,
+`passive_detail.py`, `passive_rollup_service.py`): market value per
+currency is cost basis times `1 + gain_loss_pct / 100` for that currency
+(cost basis when none is entered). The detail view lists each currency's
+native and CHF figures (`balances`) plus a CHF total, converted at the
+*current* FX rate — no historical rate is stored. A failed FX fetch marks
+only that currency (`fxError`, null CHF figures) and leaves it out of the
+detail total. The rollup stays CHF-only: a row's figures are sums across
+its currencies, and an investment is dropped and listed in `fxErrors`
+when any currency it holds has no FX rate.
 
 **Recurring deposits** (`services/recurring.py`): the trickiest edge case
 is month-end dates — a monthly deposit starting Jan 31 should land on Feb

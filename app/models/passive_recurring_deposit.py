@@ -28,6 +28,7 @@ class PassiveRecurringDeposit(Base):
         ForeignKey("passive_investments.id", ondelete="CASCADE"), unique=True, nullable=False
     )
 
+    currency: Mapped[str] = mapped_column(String, nullable=False)
     amount_native: Mapped[float] = mapped_column(Float, nullable=False)
     start_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     frequency: Mapped[str] = mapped_column(String, nullable=False)  # "WEEKLY" | "MONTHLY" | "YEARLY"

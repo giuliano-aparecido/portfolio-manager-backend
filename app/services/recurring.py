@@ -101,30 +101,35 @@ def materialize_due_recurring_deposits(
     else:
         query = query.join(PassiveInvestment).where(PassiveInvestment.user_id == user_id)
 
-    rules = db.scalars(query).all()
-    for rule in rules:
-        # Acquired before re-reading last_generated_date below (not just
-        # before the write) — otherwise two concurrent calls (e.g. two
-        # browser tabs open on the rollup page) could each read the same
-        # last_generated_date, compute the same "due" occurrences, and both
-        # insert them, double-counting deposits in the ledger. Blocking here
-        # means the second caller only proceeds once the first has
-        # committed, then db.refresh sees that commit's updated value.
-        lock_passive_investment(db, rule.passive_investment_id)
-        db.refresh(rule)
+    for rule in db.scalars(query).all():
+        _materialize_rule(db, rule, until)
 
-        due = compute_due_occurrences(rule.start_date, rule.frequency, rule.last_generated_date, until, rule.end_date)
-        if not due:
-            continue
-        for date in due:
-            db.add(
-                PassiveTransaction(
-                    passive_investment_id=rule.passive_investment_id,
-                    type="DEPOSIT",
-                    date=date,
-                    amount_native=rule.amount_native,
-                    notes=rule.notes or "Recurring deposit",
-                )
-            )
-        rule.last_generated_date = due[-1]
-        db.commit()
+
+def _materialize_rule(db: Session, rule: PassiveRecurringDeposit, until: datetime) -> None:
+    # Acquired before re-reading last_generated_date below (not just
+    # before the write) — otherwise two concurrent calls (e.g. two
+    # browser tabs open on the rollup page) could each read the same
+    # last_generated_date, compute the same "due" occurrences, and both
+    # insert them, double-counting deposits in the ledger. Blocking here
+    # means the second caller only proceeds once the first has
+    # committed, then db.refresh sees that commit's updated value.
+    lock_passive_investment(db, rule.passive_investment_id)
+    db.refresh(rule)
+
+    due = compute_due_occurrences(rule.start_date, rule.frequency, rule.last_generated_date, until, rule.end_date)
+    if not due:
+        return
+    db.add_all(_deposit_for(rule, date) for date in due)
+    rule.last_generated_date = due[-1]
+    db.commit()
+
+
+def _deposit_for(rule: PassiveRecurringDeposit, date: datetime) -> PassiveTransaction:
+    return PassiveTransaction(
+        passive_investment_id=rule.passive_investment_id,
+        type="DEPOSIT",
+        date=date,
+        currency=rule.currency,
+        amount_native=rule.amount_native,
+        notes=rule.notes or "Recurring deposit",
+    )
