@@ -30,6 +30,10 @@ MAX_OUTPUT_TOKENS = 8192
 
 GEMINI_API_VERSION = "v1beta"
 
+# Gemini's documented bypass for replaying a function call that has no
+# thought signature of its own.
+SKIP_THOUGHT_SIGNATURE_VALIDATION = b"skip_thought_signature_validator"
+
 
 def _tool_result_response(content: str, *, is_error: bool) -> dict[str, Any]:
     # FunctionResponse.response is a dict, not a string — our tool results
@@ -42,6 +46,13 @@ def _tool_result_response(content: str, *, is_error: bool) -> dict[str, Any]:
         return {key: content}
 
 
+def _function_call_part(tool_call: ToolCallRequest) -> types.Part:
+    return types.Part(
+        function_call=types.FunctionCall(id=tool_call.id, name=tool_call.name, args=tool_call.input),
+        thought_signature=tool_call.thought_signature or SKIP_THOUGHT_SIGNATURE_VALIDATION,
+    )
+
+
 def _to_gemini_contents(history: list[Turn]) -> list[types.Content]:
     contents: list[types.Content] = []
     for turn in history:
@@ -51,10 +62,7 @@ def _to_gemini_contents(history: list[Turn]) -> list[types.Content]:
             parts: list[types.Part] = []
             if turn.text:
                 parts.append(types.Part.from_text(text=turn.text))
-            parts.extend(
-                types.Part(function_call=types.FunctionCall(id=tc.id, name=tc.name, args=tc.input))
-                for tc in turn.tool_calls
-            )
+            parts.extend(_function_call_part(tc) for tc in turn.tool_calls)
             contents.append(types.Content(role="model", parts=parts))
         elif isinstance(turn, ToolResultsTurn):
             parts = [
@@ -114,7 +122,12 @@ def _events_from_chunk(chunk: types.GenerateContentResponse, call_ids: Iterator[
             events.append(
                 AgentEvent(
                     type="tool_call_start",
-                    tool_call=ToolCallRequest(id=call_id, name=fc.name or "", input=dict(fc.args or {})),
+                    tool_call=ToolCallRequest(
+                        id=call_id,
+                        name=fc.name or "",
+                        input=dict(fc.args or {}),
+                        thought_signature=part.thought_signature,
+                    ),
                 )
             )
     return events, hit_max_tokens
