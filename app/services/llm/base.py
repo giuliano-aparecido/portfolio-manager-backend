@@ -25,6 +25,7 @@ class ToolCallRequest:
     id: str
     name: str
     input: dict[str, Any]
+    thought_signature: bytes | None = None
 
 
 @dataclass

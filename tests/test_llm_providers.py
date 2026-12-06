@@ -8,7 +8,12 @@ from app.routers.agent import get_llm_provider
 from app.services.llm.base import AssistantTurn, ToolCallRequest, ToolResult, ToolResultsTurn, UserTurn
 from app.services.llm import gemini_provider
 from app.services.llm.claude_provider import ClaudeProvider, _to_claude_messages
-from app.services.llm.gemini_provider import GeminiProvider, _events_from_chunk, _to_gemini_contents
+from app.services.llm.gemini_provider import (
+    SKIP_THOUGHT_SIGNATURE_VALIDATION,
+    GeminiProvider,
+    _events_from_chunk,
+    _to_gemini_contents,
+)
 
 
 class TestToClaudeMessages:
@@ -65,6 +70,27 @@ class TestToGeminiContents:
         assert function_call.id == "tc1"
         assert function_call.name == "get_holdings"
         assert function_call.args == {"refresh": True}
+
+    def test_stored_thought_signature_is_replayed_on_its_function_call_part(self) -> None:
+        tool_call = ToolCallRequest(id="tc1", name="get_holdings", input={}, thought_signature=b"sig-1")
+
+        contents = _to_gemini_contents([AssistantTurn(tool_calls=[tool_call])])
+
+        assert contents[0].parts[0].thought_signature == b"sig-1"
+
+    def test_function_call_without_a_stored_signature_gets_the_bypass_signature(self) -> None:
+        contents = _to_gemini_contents([AssistantTurn(tool_calls=[ToolCallRequest(id="tc1", name="get_holdings", input={})])])
+
+        assert contents[0].parts[0].thought_signature == SKIP_THOUGHT_SIGNATURE_VALIDATION
+
+    def test_parallel_calls_keep_the_first_signature_and_bypass_the_unsigned_second(self) -> None:
+        first = ToolCallRequest(id="tc1", name="get_holdings", input={}, thought_signature=b"sig-1")
+        second = ToolCallRequest(id="tc2", name="get_allocation", input={})
+
+        parts = _to_gemini_contents([AssistantTurn(tool_calls=[first, second])])[0].parts
+
+        assert [p.function_call.name for p in parts] == ["get_holdings", "get_allocation"]
+        assert [p.thought_signature for p in parts] == [b"sig-1", SKIP_THOUGHT_SIGNATURE_VALIDATION]
 
     def test_tool_results_turn_becomes_user_content_with_function_response_parts(self) -> None:
         contents = _to_gemini_contents(
@@ -142,7 +168,9 @@ class TestEventsFromChunk:
     def test_one_chunk_with_two_parts_produces_two_events_in_order(self) -> None:
         text_part = SimpleNamespace(text="hi ", function_call=None)
         call_part = SimpleNamespace(
-            text=None, function_call=SimpleNamespace(id="fc1", name="get_holdings", args={"refresh": True})
+            text=None,
+            function_call=SimpleNamespace(id="fc1", name="get_holdings", args={"refresh": True}),
+            thought_signature=None,
         )
 
         events, hit_max_tokens = _events_from_chunk(_chunk([text_part, call_part]), call_ids=count())
@@ -152,13 +180,28 @@ class TestEventsFromChunk:
         assert events[0].text == "hi "
         assert events[1].tool_call == ToolCallRequest(id="fc1", name="get_holdings", input={"refresh": True})
 
+    def test_thought_signature_on_a_function_call_part_is_captured_on_the_tool_call(self) -> None:
+        call_part = SimpleNamespace(
+            text=None,
+            function_call=SimpleNamespace(id="fc1", name="get_holdings", args={}),
+            thought_signature=b"sig-1",
+        )
+
+        events, _ = _events_from_chunk(_chunk([call_part]), call_ids=count())
+
+        assert events[0].tool_call.thought_signature == b"sig-1"
+
     def test_function_calls_with_no_id_fall_back_to_a_shared_counter_across_calls(self) -> None:
         # call_ids is created once per stream_turn() and threaded through
         # every chunk — this exercises that the counter keeps advancing
         # across separate _events_from_chunk calls rather than resetting.
         call_ids = count()
-        part_a = SimpleNamespace(text=None, function_call=SimpleNamespace(id=None, name="get_holdings", args={}))
-        part_b = SimpleNamespace(text=None, function_call=SimpleNamespace(id=None, name="get_allocation", args={}))
+        part_a = SimpleNamespace(
+            text=None, function_call=SimpleNamespace(id=None, name="get_holdings", args={}), thought_signature=None
+        )
+        part_b = SimpleNamespace(
+            text=None, function_call=SimpleNamespace(id=None, name="get_allocation", args={}), thought_signature=None
+        )
 
         events_a, _ = _events_from_chunk(_chunk([part_a]), call_ids=call_ids)
         events_b, _ = _events_from_chunk(_chunk([part_b]), call_ids=call_ids)
