@@ -19,6 +19,7 @@ from app.schemas.agent import (
     SecurityIntrinsicValue,
     WeightedAggregates,
 )
+from app.schemas.portfolio import OpenTickerRollup
 from app.services.fundamentals.cache import FundamentalsEntry, get_fundamentals
 from app.services.fundamentals.intrinsic_value import assess_intrinsic_value
 from app.services.fundamentals.screen import value_screen
@@ -140,21 +141,35 @@ def _weighted_average(pairs: list[tuple[float, float]]) -> float | None:
     return sum(weight * value for weight, value in pairs) / total_weight
 
 
-def portfolio_fundamentals(db: Session, user_id: str) -> dict:
-    rollup = compute_portfolio_rollup(db, user_id)
-    total_mv = rollup.total_market_value_chf
+def has_usable_fundamentals(entry: FundamentalsEntry | None) -> bool:
+    """True when today's fetch succeeded and returned data; a stale
+    last-good entry does not count."""
+    return entry is not None and not entry.unavailable and entry.data is not None and not entry.error
+
+
+def yahoo_symbols_for_open_tickers(
+    db: Session, user_id: str, open_tickers: list[OpenTickerRollup]
+) -> dict[str, str]:
     market_by_ticker = {
         m.ticker: m.market
         for m in db.query(TickerMetadata.ticker, TickerMetadata.market).filter(TickerMetadata.user_id == user_id).all()
     }
-    # compute_portfolio_rollup already hard-fails if an open position has no
-    # TickerMetadata, so .get() is belt-and-braces for a row deleted in the
-    # gap between that call and this query — skip it rather than KeyError.
-    symbol_by_ticker = {
-        row.ticker: derive_yahoo_ticker(row.ticker, market_by_ticker[row.ticker])
-        for row in rollup.open_tickers
-        if row.ticker in market_by_ticker
-    }
+    symbol_by_ticker: dict[str, str] = {}
+    for row in open_tickers:
+        market = market_by_ticker.get(row.ticker)
+        if market is None:
+            # compute_portfolio_rollup already hard-fails on missing metadata,
+            # so only a row deleted since then gets here — log, don't drop silently.
+            logger.warning("no TickerMetadata for open holding %s — omitted from fundamentals", row.ticker)
+            continue
+        symbol_by_ticker[row.ticker] = derive_yahoo_ticker(row.ticker, market)
+    return symbol_by_ticker
+
+
+def portfolio_fundamentals(db: Session, user_id: str) -> dict:
+    rollup = compute_portfolio_rollup(db, user_id)
+    total_mv = rollup.total_market_value_chf
+    symbol_by_ticker = yahoo_symbols_for_open_tickers(db, user_id, rollup.open_tickers)
     entries = get_fundamentals(db, list(symbol_by_ticker.values()))
 
     holdings: list[HoldingFundamentals] = []
@@ -169,10 +184,6 @@ def portfolio_fundamentals(db: Session, user_id: str) -> dict:
     for row in rollup.open_tickers:
         yahoo_symbol = symbol_by_ticker.get(row.ticker)
         if yahoo_symbol is None:
-            # compute_portfolio_rollup already hard-fails on missing
-            # metadata, so this is a should-never-happen — log it rather
-            # than drop the holding silently.
-            logger.warning("no TickerMetadata for open holding %s — omitted from fundamentals", row.ticker)
             continue
         entry = entries.get(yahoo_symbol)
         weight = (row.market_value_chf / total_mv * 100) if total_mv else 0.0
@@ -180,7 +191,7 @@ def portfolio_fundamentals(db: Session, user_id: str) -> dict:
         fields["weight_percent"] = weight
         holdings.append(HoldingFundamentals(**fields))
 
-        if fields["status"] == "ok" and entry is not None and entry.data is not None:
+        if has_usable_fundamentals(entry):
             covered_mv += row.market_value_chf
             data = entry.data
             mv = row.market_value_chf
