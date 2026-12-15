@@ -15,6 +15,7 @@ from app.routers import (
     agent,
     auth,
     combined_return,
+    dividends,
     passive_investments,
     passive_recurring_deposit,
     passive_rollup,
@@ -68,6 +69,7 @@ def create_app() -> FastAPI:
     app.include_router(portfolio_transactions.router)
     app.include_router(portfolio_rollup.router)
     app.include_router(combined_return.router)
+    app.include_router(dividends.router)
     app.include_router(passive_investments.router)
     app.include_router(passive_transactions.router)
     app.include_router(passive_recurring_deposit.router)

@@ -175,3 +175,30 @@ class CombinedReturn(CamelModel):
 
     xirr_pct: float | None
     xirr_span_days: int | None
+
+
+# --- Portfolio dividends --------------------------------------------------
+
+
+class TickerDividend(CamelModel):
+    """Forward annual dividend for one open holding; every dividend field
+    is None when the holding has no usable fundamentals, 0.0 for a non-payer."""
+
+    ticker: str
+    native_currency: str
+    annual_dividend_per_share_native: float | None = None
+    annual_dividend_native: float | None = None
+    annual_dividend_chf: float | None = None
+    dividend_yield_pct: float | None = None
+
+
+class PortfolioDividends(CamelModel):
+    """Totals and yield cover only holdings with usable fundamentals; see
+    covered_percent and uncovered_tickers."""
+
+    tickers: list[TickerDividend]
+    total_annual_dividend_chf: float
+    portfolio_dividend_yield_pct: float | None
+    covered_percent: float
+    uncovered_tickers: list[str]
+    price_errors: list[TickerPriceError]

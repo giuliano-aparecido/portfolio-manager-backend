@@ -16,8 +16,8 @@ class TickerFundamentalsCache(Base):
 
     Deliberately NOT scoped per user — fundamentals are a property of the
     security, not the holder, so two users who both hold NESN.SW share one
-    row and one upstream fetch. Populated lazily from the agent tools (no
-    cron); refreshed at most once per UTC day per symbol. See
+    row and one upstream fetch. Populated lazily by whichever reader asks
+    first (agent tools, /portfolio-dividends; no cron); refreshed at most once per UTC day per symbol. See
     app/services/fundamentals/cache.py for the read/refresh/GC logic.
     """
 
