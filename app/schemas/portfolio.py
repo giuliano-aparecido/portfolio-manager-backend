@@ -181,8 +181,9 @@ class CombinedReturn(CamelModel):
 
 
 class TickerDividend(CamelModel):
-    """Forward annual dividend for one open holding; every dividend field
-    is None when the holding has no usable fundamentals, 0.0 for a non-payer."""
+    """The latest year of dividends (by ex-dividend date) for one open
+    holding; every dividend field is None when its dividend history is
+    unavailable, 0.0 for a holding that currently pays nothing."""
 
     ticker: str
     native_currency: str
@@ -193,8 +194,8 @@ class TickerDividend(CamelModel):
 
 
 class PortfolioDividends(CamelModel):
-    """Totals and yield cover only holdings with usable fundamentals; see
-    covered_percent and uncovered_tickers."""
+    """Latest-year dividend totals and yield, covering only holdings with
+    available dividend history; see covered_percent and uncovered_tickers."""
 
     tickers: list[TickerDividend]
     total_annual_dividend_chf: float
