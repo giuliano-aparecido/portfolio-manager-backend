@@ -8,10 +8,13 @@ import pytest
 from app.services import price_service
 
 
-def fake_ticker(fast_info: dict | None = None, history_df: pd.DataFrame | None = None) -> MagicMock:
+def fake_ticker(
+    fast_info: dict | None = None, history_df: pd.DataFrame | None = None, history_metadata: dict | None = None
+) -> MagicMock:
     ticker = MagicMock()
     ticker.fast_info = fast_info or {}
     ticker.history.return_value = history_df if history_df is not None else pd.DataFrame()
+    ticker.history_metadata = history_metadata or {}
     return ticker
 
 
@@ -304,3 +307,197 @@ class TestFetchHistoricalFxRate:
 
         with pytest.raises(RuntimeError, match="No historical FX rate found for USDCHF=X near 2023-12-29"):
             price_service.fetch_historical_fx_rate("USD", datetime(2023, 12, 29, tzinfo=timezone.utc))
+
+
+def dividend_history(amount_by_days_ago: dict[int, float]) -> pd.DataFrame:
+    """Daily history with today's row plus one row per payment, oldest first."""
+    days_ago = sorted({0, *amount_by_days_ago}, reverse=True)
+    today = pd.Timestamp.now(tz="UTC").normalize()
+    return pd.DataFrame(
+        {"Close": [100.0] * len(days_ago), "Dividends": [amount_by_days_ago.get(d, 0.0) for d in days_ago]},
+        index=[today - pd.Timedelta(days=d) for d in days_ago],
+    )
+
+
+def install_dividend_history(monkeypatch, history: pd.DataFrame, currency: str | None = "USD") -> MagicMock:
+    ticker = fake_ticker(history_df=history, history_metadata={"currency": currency} if currency else {})
+    monkeypatch.setattr(price_service.yf, "Ticker", lambda _: ticker)
+    return ticker
+
+
+def latest_year_of_dividends(monkeypatch, payments: dict[int, float]) -> float:
+    install_dividend_history(monkeypatch, dividend_history(payments))
+    return price_service.fetch_trailing_annual_dividend("ANY").per_share
+
+
+class TestTrailingAnnualDividendCycle:
+    def test_quarterly_payer_sums_its_last_four_payments_from_two_years_of_history(self, monkeypatch) -> None:
+        payments = {700: 0.24, 610: 0.24, 520: 0.24, 430: 0.25, 340: 0.25, 250: 0.25, 160: 0.26, 70: 0.27}
+        ticker = install_dividend_history(monkeypatch, dividend_history(payments))
+
+        dividend = price_service.fetch_trailing_annual_dividend("AAPL")
+
+        assert dividend.per_share == pytest.approx(0.25 + 0.25 + 0.26 + 0.27)
+        assert dividend.currency == "USD"
+        ticker.history.assert_called_once_with(period="2y", interval="1d", actions=True)
+
+    def test_quarterly_payer_with_a_drifted_ninth_ex_date_sums_its_last_four(self, monkeypatch) -> None:
+        payments = {725: 0.2, 640: 0.2, 550: 0.2, 460: 0.2, 370: 0.2, 280: 0.3, 190: 0.3, 100: 0.3, 10: 0.3}
+
+        assert latest_year_of_dividends(monkeypatch, payments) == pytest.approx(1.2)
+
+    def test_quarterly_payer_with_only_seven_ex_dates_in_two_years_sums_its_last_four(self, monkeypatch) -> None:
+        payments = {635: 0.3, 545: 0.6, 455: 0.3, 365: 0.3, 270: 0.3, 180: 0.6, 90: 0.4}
+
+        assert latest_year_of_dividends(monkeypatch, payments) == pytest.approx(0.3 + 0.3 + 0.6 + 0.4)
+
+    def test_annual_payer_whose_ex_date_moved_weeks_earlier_counts_only_its_latest_payment(self, monkeypatch) -> None:
+        assert latest_year_of_dividends(monkeypatch, {366: 3.00, 20: 3.10}) == pytest.approx(3.10)
+
+    def test_quarterly_payer_whose_latest_ex_date_came_weeks_early_sums_exactly_four(self, monkeypatch) -> None:
+        payments = {700: 0.2, 610: 0.2, 520: 0.2, 430: 0.2, 340: 0.3, 250: 0.3, 160: 0.3, 90: 0.3}
+
+        assert latest_year_of_dividends(monkeypatch, payments) == pytest.approx(1.2)
+
+    def test_annual_payer_with_an_early_ex_date_counts_only_its_latest_payment(self, monkeypatch) -> None:
+        assert latest_year_of_dividends(monkeypatch, {364: 3.00, 4: 3.10}) == pytest.approx(3.10)
+
+    def test_annual_payer_with_three_ex_dates_in_two_years_counts_only_its_latest_payment(self, monkeypatch) -> None:
+        assert latest_year_of_dividends(monkeypatch, {727: 3.00, 365: 3.00, 4: 3.10}) == pytest.approx(3.10)
+
+    def test_annual_payer_with_a_yearly_extra_payment_sums_the_regular_and_the_extra(self, monkeypatch) -> None:
+        payments = {700: 3.0, 600: 0.5, 335: 3.1, 240: 0.6}
+
+        assert latest_year_of_dividends(monkeypatch, payments) == pytest.approx(3.1 + 0.6)
+
+    def test_interim_and_final_payer_with_uneven_gaps_sums_its_last_two(self, monkeypatch) -> None:
+        payments = {605: 20.0, 485: 10.0, 240: 21.0, 120: 11.0}
+
+        assert latest_year_of_dividends(monkeypatch, payments) == pytest.approx(21.0 + 11.0)
+
+    def test_semi_annual_payer_sums_its_last_two_payments(self, monkeypatch) -> None:
+        assert latest_year_of_dividends(monkeypatch, {545: 1.0, 365: 1.1, 183: 1.2, 2: 1.3}) == pytest.approx(2.5)
+
+    def test_monthly_payer_sums_its_last_twelve_payments(self, monkeypatch) -> None:
+        payments = {5 + 30 * month: 0.10 if month < 12 else 0.05 for month in range(24)}
+
+        assert latest_year_of_dividends(monkeypatch, payments) == pytest.approx(1.20)
+
+    def test_monthly_payer_with_one_late_ex_date_sums_its_last_twelve_payments(self, monkeypatch) -> None:
+        payments = {5 + 30 * month: 0.10 if month < 12 else 0.05 for month in range(24) if month != 3}
+        payments[85] = 0.10
+
+        assert latest_year_of_dividends(monkeypatch, payments) == pytest.approx(1.20)
+
+    def test_young_listing_sums_the_payments_of_its_latest_year(self, monkeypatch) -> None:
+        payments = {390: 0.1, 300: 0.1, 210: 0.2, 120: 0.2, 30: 0.2}
+
+        assert latest_year_of_dividends(monkeypatch, payments) == pytest.approx(0.7)
+
+    def test_pence_dividends_are_converted_to_pounds(self, monkeypatch) -> None:
+        payments = {720: 60.0, 540: 60.0, 360: 60.96, 180: 60.96}
+        install_dividend_history(monkeypatch, dividend_history(payments), currency="GBp")
+
+        dividend = price_service.fetch_trailing_annual_dividend("BATS.L")
+
+        assert dividend.per_share == pytest.approx(1.2192)
+        assert dividend.currency == "GBP"
+
+
+class TestTrailingAnnualDividendNonPayers:
+    def test_annual_payer_whose_latest_ex_date_is_just_over_a_year_old_still_counts(self, monkeypatch) -> None:
+        assert latest_year_of_dividends(monkeypatch, {370: 3.10}) == pytest.approx(3.10)
+
+    def test_payer_whose_last_ex_date_is_over_fifteen_months_old_is_a_non_payer(self, monkeypatch) -> None:
+        assert latest_year_of_dividends(monkeypatch, {700: 0.50, 520: 0.50}) == 0.0
+
+    def test_quarterly_payer_that_stopped_three_payments_ago_is_a_non_payer(self, monkeypatch) -> None:
+        payments = {660: 0.2, 570: 0.2, 480: 0.2, 390: 0.2, 300: 0.2}
+
+        assert latest_year_of_dividends(monkeypatch, payments) == 0.0
+
+    def test_quarterly_payer_that_switched_to_annual_is_not_a_non_payer(self, monkeypatch) -> None:
+        assert latest_year_of_dividends(monkeypatch, {690: 0.25, 600: 0.25, 300: 1.0}) == pytest.approx(0.25 + 1.0)
+
+    def test_annual_payer_last_paid_on_the_lapse_cutoff_still_counts(self, monkeypatch) -> None:
+        assert latest_year_of_dividends(monkeypatch, {456: 3.10}) == pytest.approx(3.10)
+
+    def test_annual_payer_last_paid_a_day_past_the_lapse_cutoff_is_a_non_payer(self, monkeypatch) -> None:
+        assert latest_year_of_dividends(monkeypatch, {457: 3.10}) == 0.0
+
+    def test_history_without_any_dividend_is_a_non_payer(self, monkeypatch) -> None:
+        assert latest_year_of_dividends(monkeypatch, {}) == 0.0
+
+    def test_history_without_a_dividends_column_is_a_non_payer(self, monkeypatch) -> None:
+        install_dividend_history(monkeypatch, dividend_history({}).drop(columns="Dividends"))
+
+        assert price_service.fetch_trailing_annual_dividend("AMZN").per_share == 0.0
+
+
+class TestTrailingAnnualDividendFailures:
+    def test_raises_when_history_is_empty(self, monkeypatch) -> None:
+        install_dividend_history(monkeypatch, pd.DataFrame())
+
+        with pytest.raises(RuntimeError, match="No dividend history available from Yahoo Finance for BADTICKER"):
+            price_service.fetch_trailing_annual_dividend("BADTICKER")
+
+    def test_raises_when_the_currency_is_missing(self, monkeypatch) -> None:
+        install_dividend_history(monkeypatch, dividend_history({70: 0.26}), currency=None)
+
+        with pytest.raises(RuntimeError, match="No dividend currency from Yahoo Finance for AAPL"):
+            price_service.fetch_trailing_annual_dividend("AAPL")
+
+    def test_raises_when_a_dividend_is_nan(self, monkeypatch) -> None:
+        install_dividend_history(monkeypatch, dividend_history({160: float("nan"), 70: 0.27}))
+
+        with pytest.raises(RuntimeError, match="No valid dividend total from Yahoo Finance for AAPL"):
+            price_service.fetch_trailing_annual_dividend("AAPL")
+
+    def test_raises_when_a_dividend_is_infinite(self, monkeypatch) -> None:
+        install_dividend_history(monkeypatch, dividend_history({70: float("inf")}))
+
+        with pytest.raises(RuntimeError, match="No valid dividend total from Yahoo Finance for AAPL"):
+            price_service.fetch_trailing_annual_dividend("AAPL")
+
+
+class TestTrailingAnnualDividendCache:
+    def test_repeated_fetch_within_ttl_reuses_the_cached_dividend(self, monkeypatch) -> None:
+        ticker_ctor = MagicMock(return_value=fake_ticker(history_df=dividend_history({70: 0.27}), history_metadata={"currency": "USD"}))
+        monkeypatch.setattr(price_service.yf, "Ticker", ticker_ctor)
+
+        price_service.fetch_trailing_annual_dividend("AAPL")
+        price_service.fetch_trailing_annual_dividend("AAPL")
+
+        ticker_ctor.assert_called_once()
+
+    def test_recent_failure_is_raised_again_without_refetching(self, monkeypatch) -> None:
+        ticker_ctor = MagicMock(return_value=fake_ticker(history_df=pd.DataFrame()))
+        monkeypatch.setattr(price_service.yf, "Ticker", ticker_ctor)
+
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="No dividend history available from Yahoo Finance for GONE"):
+                price_service.fetch_trailing_annual_dividend("GONE")
+
+        ticker_ctor.assert_called_once()
+
+    def test_successful_fetch_clears_a_stored_failure(self, monkeypatch) -> None:
+        monkeypatch.setattr(price_service, "_FAILED_DIVIDEND_CACHE_TTL_SECONDS", 0.0)
+        install_dividend_history(monkeypatch, pd.DataFrame())
+        with pytest.raises(RuntimeError):
+            price_service.fetch_trailing_annual_dividend("FLAKY")
+        install_dividend_history(monkeypatch, dividend_history({70: 0.27}))
+        price_service.fetch_trailing_annual_dividend("FLAKY")
+        monkeypatch.setattr(price_service, "_FAILED_DIVIDEND_CACHE_TTL_SECONDS", 15 * 60.0)
+
+        assert price_service.fetch_trailing_annual_dividend("FLAKY").per_share == pytest.approx(0.27)
+
+    def test_failure_older_than_its_ttl_is_refetched(self, monkeypatch) -> None:
+        ticker_ctor = MagicMock(return_value=fake_ticker(history_df=pd.DataFrame()))
+        monkeypatch.setattr(price_service.yf, "Ticker", ticker_ctor)
+        monkeypatch.setattr(price_service, "_FAILED_DIVIDEND_CACHE_TTL_SECONDS", 0.0)
+
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                price_service.fetch_trailing_annual_dividend("GONE")
+
+        assert ticker_ctor.call_count == 2

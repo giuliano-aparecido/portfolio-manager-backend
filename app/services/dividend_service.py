@@ -1,14 +1,20 @@
-"""Display-only forward dividend income per open holding, from the cached
-fundamentals' dividend_rate. Never changes a stored financial amount.
+"""Display-only dividend income per open holding: the latest year of
+dividends per share (by ex-dividend date), read from Yahoo's price history.
+Never changes a stored financial amount.
 """
+
+import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy.orm import Session
 
 from app.schemas.portfolio import OpenTickerRollup, PortfolioDividends, TickerDividend
-from app.services.fundamentals.base import FundamentalsData
-from app.services.fundamentals.cache import FundamentalsEntry, get_fundamentals
-from app.services.fundamentals.service import has_usable_fundamentals, yahoo_symbols_for_open_tickers
+from app.services.concurrency import MAX_FETCH_WORKERS
+from app.services.fundamentals.service import yahoo_symbols_for_open_tickers
 from app.services.portfolio_rollup_service import compute_portfolio_rollup
+from app.services.price_service import TrailingDividend, fetch_trailing_annual_dividend
+
+logger = logging.getLogger(__name__)
 
 PERCENT = 100.0
 
@@ -34,34 +40,36 @@ def compute_portfolio_dividends(db: Session, user_id: str, *, force_refresh: boo
 def _dividend_rate_by_covered_ticker(
     db: Session, user_id: str, open_tickers: list[OpenTickerRollup]
 ) -> dict[str, float]:
-    """Forward annual dividend per share (0.0 for a confirmed non-payer) of
-    every holding whose fundamentals can be trusted; the others are absent."""
+    """Latest-year dividend per share (0.0 for a non-payer) of every holding
+    whose dividend history was fetched and is listed in the holding's
+    currency; the others are absent."""
     symbol_by_ticker = yahoo_symbols_for_open_tickers(db, user_id, open_tickers)
-    entries = get_fundamentals(db, list(symbol_by_ticker.values()))
-    rate_by_ticker: dict[str, float] = {}
-    for row in open_tickers:
-        rate = _trusted_dividend_rate(entries.get(symbol_by_ticker.get(row.ticker)), row.native_currency)
-        if rate is not None:
-            rate_by_ticker[row.ticker] = rate
-    return rate_by_ticker
+    fetchable_rows = [row for row in open_tickers if row.ticker in symbol_by_ticker]
+    if not fetchable_rows:
+        return {}
+
+    def fetch_rate(row: OpenTickerRollup) -> float | None:
+        return _rate_in_holding_currency(symbol_by_ticker[row.ticker], row.native_currency)
+
+    with ThreadPoolExecutor(max_workers=min(len(fetchable_rows), MAX_FETCH_WORKERS)) as pool:
+        rates = list(pool.map(fetch_rate, fetchable_rows))
+    return {row.ticker: rate for row, rate in zip(fetchable_rows, rates) if rate is not None}
 
 
-def _trusted_dividend_rate(entry: FundamentalsEntry | None, native_currency: str) -> float | None:
-    if not has_usable_fundamentals(entry):
+def _rate_in_holding_currency(yahoo_symbol: str, native_currency: str) -> float | None:
+    dividend = _fetch_dividend_or_none(yahoo_symbol)
+    if dividend is None or dividend.currency != native_currency:
         return None
-    data = entry.data
-    if data.currency and data.currency != native_currency:
+    return dividend.per_share
+
+
+def _fetch_dividend_or_none(yahoo_symbol: str) -> TrailingDividend | None:
+    try:
+        return fetch_trailing_annual_dividend(yahoo_symbol)
+    # A failed fetch leaves the holding uncovered rather than failing the page.
+    except Exception:  # noqa: BLE001
+        logger.warning("trailing dividend fetch failed for %s", yahoo_symbol, exc_info=True)
         return None
-    if data.dividend_rate:
-        return data.dividend_rate
-    return 0.0 if _is_confirmed_non_payer(data) else None
-
-
-def _is_confirmed_non_payer(data: FundamentalsData) -> bool:
-    """Yahoo omits the rate for many funds (no sector) and for some payers
-    it still reports a yield for, so a missing rate alone proves nothing."""
-    reports_a_yield = bool(data.dividend_yield and data.dividend_yield > 0)
-    return data.sector is not None and not reports_a_yield
 
 
 def _ticker_dividend(row: OpenTickerRollup, dividend_rate: float | None) -> TickerDividend:

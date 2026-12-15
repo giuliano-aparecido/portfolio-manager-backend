@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["portfolio-dividends"])
 
 
-# Tighter than the default because a call can trigger Yahoo fundamentals
+# Tighter than the default because a call can trigger Yahoo dividend-history
 # fetches; loose enough for two auto-refreshing pages.
 @router.get("/portfolio-dividends", response_model=PortfolioDividends)
 @limiter.limit("20/minute")
